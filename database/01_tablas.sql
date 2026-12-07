@@ -35,6 +35,7 @@ drop table if exists conteos cascade;
 drop table if exists reportes_mensuales cascade;
 drop table if exists reposiciones cascade;
 drop table if exists envios cascade;
+drop table if exists yape_recibido cascade;
 drop table if exists cierres_dia cascade;
 drop function if exists fn_recibir_envio(bigint, int, text, bigint);
 drop table if exists historial_precios cascade;
@@ -227,6 +228,23 @@ create table cierres_dia (
   created_at    timestamptz not null default now(),
   unique (colegio_id, fecha)
 );
+
+-- Yape que administración recibe al recoger el dinero de un colegio (2 o 3 veces por semana).
+-- Con el efectivo de la caja de esos días, se compara con lo vendido.
+create table if not exists yape_recibido (
+  id           bigint generated always as identity primary key,
+  colegio_id   bigint not null references colegios(id) on delete cascade,
+  -- Días que cubre lo recogido (del último recojo hasta hoy, o lo que diga administración)
+  desde        date not null,
+  hasta        date not null,
+  monto        numeric(12,2) not null check (monto > 0),
+  nota         text,
+  usuario_id   bigint references usuarios(id) on delete set null,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  constraint yape_recibido_dias check (hasta >= desde)
+);
+create index if not exists yape_recibido_colegio on yape_recibido (colegio_id, hasta);
 
 -- ---------------------------------------------------------------------
 -- ENVÍOS DE COCINA: productos del día que la cocina manda a cada colegio.
@@ -1182,6 +1200,7 @@ alter table producto_colegio  enable row level security;
 alter table movimientos       enable row level security;
 alter table historial_precios enable row level security;
 alter table cierres_dia       enable row level security;
+alter table yape_recibido     enable row level security;
 alter table envios            enable row level security;
 alter table reposiciones      enable row level security;
 alter table reposicion_items  enable row level security;

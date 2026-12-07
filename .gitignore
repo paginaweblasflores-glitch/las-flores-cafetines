@@ -57,3 +57,6 @@ next-env.d.ts
 /doc/
 /.claude/
 /AGENTS.md
+
+# Material de capacitación: solo en local
+/capacitacion/
