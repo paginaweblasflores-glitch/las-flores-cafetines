@@ -178,7 +178,8 @@ function ReportePDF({ d, generado, preliminar }: { d: DatosReporte; generado: st
             <Text style={s.fichaEt}>Ganancia neta</Text>
             <Text style={s.fichaVal}>{soles(d.gananciaNeta)}</Text>
             <Text style={s.fichaNota}>
-              Margen {d.margenNeto == null ? "-" : pctTxt(d.margenNeto)} (ya sin sobrante{d.otrosGastos ? " ni otros gastos" : ""})
+              Margen {d.margenNeto == null ? "-" : pctTxt(d.margenNeto)} (ya sin sobrante{d.otrosGastos ? " ni otros gastos" : ""}
+              {d.inventario?.faltante ? " ni faltante de inventario" : ""})
             </Text>
           </View>
           <View style={s.ficha}>
@@ -261,7 +262,11 @@ function ReportePDF({ d, generado, preliminar }: { d: DatosReporte; generado: st
           <Text style={s.pTxt}>
             Lo vendido costó {soles(v.costo)}, así que la ganancia de las ventas fue {soles(v.ganancia)}. A eso se le restan{" "}
             {soles(d.sobrante.costo)} de sobrante (lo que se preparó o compró y no se vendió)
-            {d.otrosGastos ? ` y ${soles(d.otrosGastos)} de otros gastos (descartables, utensilios y demás compras fuera del catálogo)` : ""}. La
+            {d.otrosGastos ? ` y ${soles(d.otrosGastos)} de otros gastos (descartables, utensilios y demás compras fuera del catálogo)` : ""}
+            {d.inventario && d.inventario.faltante - d.inventario.sobrante !== 0
+              ? `; además, en ${d.inventario.inventarios} inventario${d.inventario.inventarios === 1 ? "" : "s"} faltaron productos por ${soles(d.inventario.faltante)} a costo${d.inventario.sobrante > 0 ? ` y sobraron por ${soles(d.inventario.sobrante)}` : ""}`
+              : ""}
+            . La
             ganancia neta del mes es{" "}
             {soles(d.gananciaNeta)}, un margen de {d.margenNeto == null ? "-" : pctTxt(d.margenNeto)} sobre lo vendido.
             {d.mesAnterior && d.mesAnterior.total > 0 ? ` ${anterior.charAt(0).toUpperCase() + anterior.slice(1)} la ganancia neta fue ${soles(d.mesAnterior.gananciaNeta)}.` : ""}

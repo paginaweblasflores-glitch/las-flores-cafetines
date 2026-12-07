@@ -70,6 +70,49 @@ export async function obtenerVentas(desde: string, hasta: string, colegioId?: nu
   });
 }
 
+export type InventarioItem = {
+  producto_colegio_id: number;
+  producto_id: number;
+  sistema: number;
+  contado: number;
+  costo_unitario: number;
+  precio: number;
+};
+export type Inventario = {
+  id: number;
+  colegio_id: number;
+  fecha: string;
+  usuario_id: number | null;
+  updated_at: string;
+  items: InventarioItem[];
+};
+
+/** Inventarios físicos del personal, con lo revisado (lo más nuevo primero) */
+export async function obtenerInventarios(f: { desde?: string; hasta?: string; colegioId?: number | null; id?: number }) {
+  let q = db()
+    .from("inventarios")
+    .select("id, colegio_id, fecha, usuario_id, updated_at, items:inventario_items(producto_colegio_id, producto_id, sistema, contado, costo_unitario, precio)")
+    .order("fecha", { ascending: false });
+  if (f.desde) q = q.gte("fecha", f.desde);
+  if (f.hasta) q = q.lte("fecha", f.hasta);
+  if (f.colegioId) q = q.eq("colegio_id", f.colegioId);
+  if (f.id) q = q.eq("id", f.id);
+  const filas = check(await q) as Inventario[];
+  for (const i of filas) for (const x of i.items) {
+    x.costo_unitario = Number(x.costo_unitario);
+    x.precio = Number(x.precio);
+  }
+  return filas;
+}
+
+/** Lo que faltó y sobró en un inventario, a costo (faltante = pérdida) */
+export function resumenInventario(items: InventarioItem[]) {
+  const conDiferencia = items.filter((i) => i.contado !== i.sistema);
+  const faltante = items.reduce((a, i) => a + Math.max(i.sistema - i.contado, 0) * i.costo_unitario, 0);
+  const sobrante = items.reduce((a, i) => a + Math.max(i.contado - i.sistema, 0) * i.costo_unitario, 0);
+  return { revisados: items.length, coinciden: items.length - conDiferencia.length, conDiferencia: conDiferencia.length, faltante, sobrante, neto: faltante - sobrante };
+}
+
 /** Un día de un colegio: lo vendido según los conteos y lo cobrado de verdad */
 export type CobroDia = {
   colegio_id: number;

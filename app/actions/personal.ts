@@ -320,6 +320,29 @@ export async function registrarArranque(items: { id: number; unidades: number }[
 }
 
 /**
+ * Inventario físico: el personal revisa lo que hay de verdad en su almacén.
+ * Cada producto queda con lo contado ("Ajuste por inventario") y administración ve qué faltó o sobró.
+ */
+export async function registrarInventario(
+  items: { id: number; contado: number }[],
+): Promise<{ ok: true; guardados: number; conDiferencia: number } | { ok: false; error: string }> {
+  try {
+    const sesion = await sesionAccion(["PERSONAL"]);
+    if (!sesion.colegioId) return { ok: false, error: "Tu usuario no tiene colegio asignado." };
+    const validos = items.filter((i) => Number.isInteger(i.id) && Number.isInteger(i.contado) && i.contado >= 0 && i.contado < 100000);
+    if (validos.length === 0 || validos.length !== items.length) return { ok: false, error: "Revisa las cantidades (números enteros, 0 o más)." };
+    await validarColegio(sesion, validos.map((i) => i.id));
+    const r = check(
+      await db().rpc("fn_registrar_inventario", { p_colegio_id: sesion.colegioId, p_usuario_id: sesion.uid, p_items: validos }),
+    ) as { guardados: number; con_diferencia: number };
+    refresh();
+    return { ok: true, guardados: r.guardados, conDiferencia: r.con_diferencia };
+  } catch (e) {
+    return { ok: false, error: mensajeError(e) };
+  }
+}
+
+/**
  * Producto que el cafetín tiene y no está en el sistema: se crea solo para este colegio con su precio
  * y lo que hay. Queda "por revisar" para que administración complete el costo y cómo se compra.
  * Si ya existe en otro colegio, se agrega a este (no se duplica).

@@ -32,8 +32,6 @@ export type ProductoConteo = {
   acompanante: boolean;
   /** Lo prepara el mismo personal (hot dog, cancha): al contar pregunta cuánto preparó */
   preparaPersonal?: boolean;
-  /** Cuándo entró en el inventario de arranque (null = falta) */
-  arranqueAt?: string | null;
   /** Producto del día: se cuenta a diario y lo que sobra es merma */
   perecible: boolean;
   /** Del día que manda la cocina (false = lo prepara el mismo personal: al contar dice cuánto preparó) */

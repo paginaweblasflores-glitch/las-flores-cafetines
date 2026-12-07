@@ -107,12 +107,26 @@ export default async function PaginaPersonal({ searchParams }: PageProps<"/perso
       hora: i.updated_at,
     }));
 
-  // Precio normal (productos en descuento) y si ya entró en el inventario de arranque
+  // Precio normal (productos en descuento)
   const extras = check(
-    await db().from("producto_colegio").select("id, precio_normal, arranque_at").eq("colegio_id", colegio.id),
-  ) as { id: number; precio_normal: number | null; arranque_at: string | null }[];
+    await db().from("producto_colegio").select("id, precio_normal").eq("colegio_id", colegio.id),
+  ) as { id: number; precio_normal: number | null }[];
+  // Inventario: el de hoy (si administración lo activó) y el próximo
+  const inventarios = check(
+    await db()
+      .from("inventarios")
+      .select("fecha, items:inventario_items(producto_colegio_id, sistema, contado)")
+      .eq("colegio_id", colegio.id)
+      .gte("fecha", hoy)
+      .order("fecha")
+      .limit(2),
+  ) as { fecha: string; items: { producto_colegio_id: number; sistema: number; contado: number }[] }[];
+  const inventarioHoy = inventarios.find((i) => i.fecha === hoy);
+  const proximoInventario = inventarios.find((i) => i.fecha > hoy)?.fecha ?? null;
+  const revisadosHoy = Object.fromEntries(
+    (inventarioHoy?.items ?? []).map((i) => [i.producto_colegio_id, { sistema: i.sistema, contado: i.contado }]),
+  );
   const precioNormal = new Map(extras.filter((f) => f.precio_normal != null).map((f) => [f.id, Number(f.precio_normal)]));
-  const arranque = new Map(extras.map((f) => [f.id, f.arranque_at]));
   const categorias = await obtenerCategorias();
   // Caja de hoy (si ya la registró)
   const [cierre] = check(
@@ -174,9 +188,11 @@ export default async function PaginaPersonal({ searchParams }: PageProps<"/perso
           precio: Number(s.precio_venta),
           precioNormal: precioNormal.get(s.id) ?? null,
           acompanante: productosMapa.get(s.producto_id)?.acompanante === true,
-          arranqueAt: arranque.get(s.id) ?? null,
         }))}
         contadosHoy={contadosHoy}
+        revisadosHoy={revisadosHoy}
+        inventarioActivo={!!inventarioHoy}
+        proximoInventario={proximoInventario}
         cajaHoy={cajaHoy}
         categorias={categorias.map((c) => ({ id: c.id, nombre: c.nombre }))}
         ventasHoy={ventasHoy.map((v) => ({ productoId: v.producto_id, unidades: v.unidades, monto: Number(v.monto) }))}

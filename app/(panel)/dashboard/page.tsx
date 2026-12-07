@@ -16,7 +16,7 @@ import {
   obtenerColegios,
   obtenerProductosMapa,
   obtenerStock,
-  obtenerVentas, obtenerCobrado } from "@/lib/data";
+  obtenerVentas, obtenerCobrado, obtenerInventarios, resumenInventario } from "@/lib/data";
 import {
   fechaCorta,
   fechaISOLima,
@@ -75,7 +75,7 @@ export default async function Dashboard() {
     porRecibirTodo,
     reposiciones,
     gastosMes,
-    arranques,
+    inventariosMes,
     cajasHoy,
     movimientosHoy,
     observadosSemana,
@@ -93,10 +93,8 @@ export default async function Dashboard() {
     obtenerEnvios({ estado: "PENDIENTE", colegioId }),
     obtenerReposiciones({ colegioId, limite: 200 }),
     obtenerOtrosGastos(rMes.desde, hoy, colegioId),
-    // Inventario de arranque: qué productos ya registró cada colegio y cuándo
-    db().from("producto_colegio").select("colegio_id, arranque_at").not("arranque_at", "is", null).then(check) as Promise<
-      { colegio_id: number; arranque_at: string }[]
-    >,
+    // Inventarios físicos del mes (los de hoy van a "Para hoy"; lo que faltó se descuenta de la ganancia)
+    obtenerInventarios({ desde: rMes.desde, hasta: hoy, colegioId }),
     // Caja de hoy de cada colegio (y el Yape, si ya se anotó)
     Promise.all([
       db().from("cierres_dia").select("colegio_id, total_ventas, monto_fisico, motivo").eq("fecha", hoy).then(check),
@@ -138,7 +136,9 @@ export default async function Dashboard() {
   // Y lo comprado fuera del catálogo (descartables, utensilios…) que anotó logística
   const otrosGastos = suma(gastosMes, (g) => g.costo);
   // Ganancia: lo cobrado menos lo que costó lo vendido, el sobrante y otros gastos
-  const gananciaMes = totalMes - suma(ventasMes, (v) => v.costo) - costoSobrante - otrosGastos;
+  // Lo que faltó en los inventarios del mes (menos lo que sobró), a costo
+  const difInventario = suma(inventariosMes, (i) => resumenInventario(i.items).neto);
+  const gananciaMes = totalMes - suma(ventasMes, (v) => v.costo) - costoSobrante - otrosGastos - difInventario;
   const prevMismoPeriodo = suma(
     cobradoPrev.filter((d) => diaDe(d.fecha) <= diaHoy),
     (d) => d.real,
@@ -297,17 +297,28 @@ export default async function Dashboard() {
       tono: "atencion",
     });
   }
-  // Inventario de arranque registrado hoy (por colegio)
-  const arranqueHoy = new Map<number, number>();
-  for (const a of arranques) if (fechaISOLima(a.arranque_at) === hoy) arranqueHoy.set(a.colegio_id, (arranqueHoy.get(a.colegio_id) ?? 0) + 1);
-  for (const [cid, n] of arranqueHoy) {
-    if (colegioId && cid !== colegioId) continue;
+  // Inventario físico de hoy (por colegio)
+  for (const inv of inventariosMes.filter((i) => i.fecha === hoy)) {
+    const r = resumenInventario(inv.items);
+    // Activado para hoy pero todavía no empiezan
+    if (r.revisados === 0) {
+      tareas.push({
+        texto: `Inventario de hoy en ${corto(nombreColegio.get(inv.colegio_id) ?? "")}: aún no empiezan`,
+        detalle: "Lo activaste para hoy; el personal lo ve en su panel",
+        href: `/inventarios?colegio=${inv.colegio_id}`,
+        accion: "Ver",
+        tono: "info",
+      });
+      continue;
+    }
     tareas.push({
-      texto: `${corto(nombreColegio.get(cid) ?? "")} registró ${n} producto${n === 1 ? "" : "s"} en su inventario de arranque hoy`,
-      detalle: "Lo que tienen en su almacén (no es venta)",
-      href: "/movimientos?tipo=personal",
+      texto: `${corto(nombreColegio.get(inv.colegio_id) ?? "")} hizo inventario hoy: ${r.revisados} producto${r.revisados === 1 ? "" : "s"}`,
+      detalle: r.conDiferencia
+        ? `${r.conDiferencia} con diferencia${r.faltante > 0 ? ` · faltante ${soles(r.faltante)} a costo` : ""}${r.sobrante > 0 ? ` · sobrante ${soles(r.sobrante)}` : ""}`
+        : "Todo coincide con el sistema",
+      href: `/inventarios/${inv.id}`,
       accion: "Ver",
-      tono: "info",
+      tono: r.conDiferencia ? "atencion" : "info",
     });
   }
   // Caja de hoy que no cuadra
@@ -414,6 +425,12 @@ export default async function Dashboard() {
                 {" "}
                 · ya descuenta <b className="font-medium text-tinta">{soles(costoSobrante)}</b> de sobrante (
                 {numero(unidadesSobrante)} unid.)
+                {difInventario > 0 && (
+                  <>
+                    {" "}
+                    · <b className="font-medium text-tinta">{soles(difInventario)}</b> faltante de inventario
+                  </>
+                )}
                 {otrosGastos > 0 && (
                   <>
                     {" "}

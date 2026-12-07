@@ -16,6 +16,7 @@ import {
   History,
   LayoutDashboard,
   Package,
+  PackageCheck,
   School,
   Settings,
   Sparkles,
@@ -54,6 +55,7 @@ const MENU: Item[] = [
     hijos: [
       { href: "/productos", texto: "Catálogo", icono: Tag },
       { href: "/stock", texto: "Stock por cafetín", icono: Boxes },
+      { href: "/inventarios", texto: "Inventarios", icono: PackageCheck, soloAdmin: true },
     ],
   },
   {

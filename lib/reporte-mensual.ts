@@ -11,6 +11,8 @@ import {
   todas,
   type Consulta,
   obtenerCobrado,
+  obtenerInventarios,
+  resumenInventario,
 } from "./data";
 import { check, db } from "./supabase";
 import { hoyISO, mesActual, mesAnterior, mesSiguiente, rangoMes } from "./format";
@@ -40,6 +42,8 @@ export type DatosReporte = {
   };
   /** Descartables, utensilios… comprados fuera del catálogo (anotados en el mes). Los reportes antiguos no lo tienen. */
   otrosGastos?: number;
+  /** Inventarios físicos del mes: lo que faltó o sobró, a costo (los reportes antiguos no lo tienen) */
+  inventario?: { inventarios: number; revisados: number; conDiferencia: number; faltante: number; sobrante: number };
   gananciaNeta: number;
   margenNeto: number | null;
   porColegio: { id: number; nombre: string; ventas: number; ganancia: number; sobrante: number; unidades: number }[];
@@ -200,13 +204,17 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
       ) as { estado: string; created_at: string; items: { producto_id: number | null }[] }[],
       obtenerCambiosPrecio({ desde, hasta, limite: 500 }),
     ]);
-  const [gastosMes, gastosPrev, cobrado, cobradoPrev] = await Promise.all([
+  const [gastosMes, gastosPrev, cobrado, cobradoPrev, inventarios, inventariosPrev] = await Promise.all([
     obtenerOtrosGastos(desde, hasta),
     obtenerOtrosGastos(prev.desde, prev.hasta),
     // Lo cobrado de verdad (efectivo + Yape) de cada día: es el total de ventas del reporte
     obtenerCobrado(desde, hasta, ventas),
     obtenerCobrado(prev.desde, prev.hasta, ventasPrev),
+    obtenerInventarios({ desde, hasta }),
+    obtenerInventarios({ desde: prev.desde, hasta: prev.hasta }),
   ]);
+  // Lo que faltó en los inventarios (menos lo que sobró), a costo: es pérdida
+  const difInventario = (lista: typeof inventarios) => lista.reduce((a, i) => a + resumenInventario(i.items).neto, 0);
   const otrosGastos = gastosMes.reduce((a, g) => a + g.costo, 0);
 
   const nombreColegio = new Map(colegios.map((c) => [c.id, c.nombre]));
@@ -246,7 +254,7 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
     b.costo += costoMerma(m);
     porProdMerma.set(kp, b);
   }
-  const gananciaNeta = total - costo - sobranteCosto - otrosGastos;
+  const gananciaNeta = total - costo - sobranteCosto - otrosGastos - difInventario(inventarios);
 
   // ----- Por colegio y categoría -----
   const porColegio = colegios
@@ -260,7 +268,8 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
           suma(cobrado.filter((d) => d.colegio_id === c.id), (d) => d.real) -
             suma(v, (x) => x.costo) -
             suma(mermas.filter((m) => m.colegio_id === c.id), costoMerma) -
-            suma(gastosMes.filter((g) => g.colegio_id === c.id), (g) => g.costo),
+            suma(gastosMes.filter((g) => g.colegio_id === c.id), (g) => g.costo) -
+            difInventario(inventarios.filter((i) => i.colegio_id === c.id)),
         ),
         sobrante: r2(suma(mermas.filter((m) => m.colegio_id === c.id), costoMerma)),
         unidades: suma(v, (x) => x.unidades),
@@ -371,7 +380,8 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
               totalPrev -
                 suma(ventasPrevP, (v) => v.costo) -
                 suma(movsPrev.filter((m) => delPeriodo(m.fecha)), costoMerma) -
-                suma(gastosPrev.filter((g) => delPeriodo(g.fecha)), (g) => g.costo),
+                suma(gastosPrev.filter((g) => delPeriodo(g.fecha)), (g) => g.costo) -
+                difInventario(inventariosPrev.filter((i) => delPeriodo(i.fecha))),
             ),
             hastaDia,
           }
@@ -388,6 +398,18 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
         .map((p) => ({ ...p, costo: r2(p.costo) })),
     },
     otrosGastos: r2(otrosGastos),
+    inventario: (() => {
+      // Solo los que se hicieron (los activados sin empezar no cuentan)
+      const hechos = inventarios.filter((i) => i.items.length > 0);
+      const rs = hechos.map((i) => resumenInventario(i.items));
+      return {
+        inventarios: hechos.length,
+        revisados: rs.reduce((a, r) => a + r.revisados, 0),
+        conDiferencia: rs.reduce((a, r) => a + r.conDiferencia, 0),
+        faltante: r2(rs.reduce((a, r) => a + r.faltante, 0)),
+        sobrante: r2(rs.reduce((a, r) => a + r.sobrante, 0)),
+      };
+    })(),
     gananciaNeta: r2(gananciaNeta),
     margenNeto: total > 0 ? Math.round((gananciaNeta / total) * 1000) / 10 : null,
     porColegio: porColegio.sort((a, b) => b.ventas - a.ventas),

@@ -28,16 +28,16 @@ import { Reposicion, type ReposicionEnviada } from "./reposicion";
 import { MisProductos } from "./productos";
 import { ModalPrecio } from "./modal-precio";
 import { HojaCorregir, LoContadoHoy, type ContadoHoy } from "./contado-hoy";
-import { InventarioArranque } from "./arranque";
+import { InventarioFisico, type RevisadoHoy } from "./inventario";
 import { CajaDelDia, type CajaHoy } from "./caja";
 import { evaluar, FilaConteo, HojaConteo, preparaElPersonal, type Edicion, type ProductoConteo } from "./conteo";
 import type { ItemNuevo } from "@/app/actions/reposiciones";
 
 type Producto = ProductoConteo;
 
-type Seccion = "inicio" | "recibir" | "dia" | "semanal" | "reposicion" | "productos" | "menu" | "vendido" | "arranque" | "caja";
+type Seccion = "inicio" | "recibir" | "dia" | "semanal" | "reposicion" | "productos" | "menu" | "vendido" | "inventario" | "caja";
 /** Secciones que se abren desde el menú (☰) */
-const DEL_MENU: Seccion[] = ["semanal", "reposicion", "productos", "menu", "arranque"];
+const DEL_MENU: Seccion[] = ["semanal", "reposicion", "productos", "menu", "inventario"];
 
 export function RegistroPersonal({
   hoy,
@@ -52,6 +52,9 @@ export function RegistroPersonal({
   ventasHoy,
   porRecibir,
   reposiciones,
+  revisadosHoy,
+  inventarioActivo,
+  proximoInventario,
 }: {
   hoy: string;
   nombreUsuario: string;
@@ -63,11 +66,17 @@ export function RegistroPersonal({
   contadosHoy: ContadoHoy[];
   /** Caja de hoy (si ya la registró) */
   cajaHoy: CajaHoy;
-  /** Para crear un producto en el inventario de arranque */
+  /** Para crear un producto desde el inventario */
   categorias: { id: number; nombre: string }[];
   ventasHoy: { productoId: number; unidades: number; monto: number }[];
   porRecibir: EnvioPorRecibir[];
   reposiciones: ReposicionEnviada[];
+  /** Inventario de hoy: lo ya revisado (producto → lo que decía el sistema y lo que había) */
+  revisadosHoy: Record<number, RevisadoHoy>;
+  /** Administración activó el inventario de hoy */
+  inventarioActivo: boolean;
+  /** Próxima fecha con inventario activado (null = ninguna) */
+  proximoInventario: string | null;
 }) {
   const router = useRouter();
   const teclado = useTecladoAbierto();
@@ -121,10 +130,8 @@ export function RegistroPersonal({
   const vaEnDelDia = (p: Producto) => p.perecible || p.deCocina || preparaElPersonal(p);
   const delDia = vendibles.filter(vaEnDelDia);
   const semanales = vendibles.filter((p) => !vaEnDelDia(p));
-  // Inventario de arranque: los que se guardan (no los del día); faltan los que aún no se registraron
-  // Inventario de arranque: solo lo que manda logística (lo de cocina siempre llega con su envío)
-  const paraArranque = semanales;
-  const faltanArranque = semanales.filter((p) => !p.arranqueAt);
+  // Inventario: solo lo que manda logística (lo de cocina se cuenta cada día)
+  const revisadosInventario = semanales.filter((p) => revisadosHoy[p.id]).length;
   // Conteo flexible: todo se puede contar cualquier día; "contado" = contado HOY
   const contadoEnSeccion = contadoHoy;
   // Flexible: solo se pide contar lo que HAY (llegó o sobró). Lo que no llegó hoy (stock 0) no queda pendiente.
@@ -273,7 +280,7 @@ export function RegistroPersonal({
     productos: "Mis productos",
     menu: "Menú",
     vendido: "Lo contado hoy",
-    arranque: "Inventario de arranque",
+    inventario: "Inventario",
     caja: "Caja de hoy",
   };
   const conBuscador = seccion === "dia" || seccion === "semanal";
@@ -314,6 +321,18 @@ export function RegistroPersonal({
           : "Cuenta cuando quieras (no es obligatorio)",
       listo: true,
     },
+    // Solo el día que administración activó el inventario
+    ...(inventarioActivo
+      ? [
+          {
+            id: "inventario" as const,
+            icono: PackageCheck,
+            titulo: "Inventario de hoy",
+            detalle: `Revisaste ${revisadosInventario} de ${semanales.length} productos de tu almacén`,
+            listo: revisadosInventario >= semanales.length,
+          },
+        ]
+      : []),
     {
       id: "caja",
       icono: Wallet,
@@ -337,7 +356,7 @@ export function RegistroPersonal({
             titulo={titulos[seccion]}
             volverAlPanel={!esPersonal}
             alVolver={
-              seccion === "semanal" || seccion === "reposicion" || seccion === "productos" || seccion === "arranque"
+              seccion === "semanal" || seccion === "reposicion" || seccion === "productos" || seccion === "inventario"
                 ? () => irA("menu")
                 : seccion === "vendido" || seccion === "caja"
                   ? () => irA("inicio")
@@ -475,13 +494,17 @@ export function RegistroPersonal({
                   marca: 0,
                 },
                 {
-                  id: "arranque" as const,
+                  id: "inventario" as const,
                   icono: PackageCheck,
-                  titulo: "Inventario de arranque",
-                  detalle: faltanArranque.length
-                    ? `Faltan ${faltanArranque.length} de ${paraArranque.length}: registra lo que tienes en tu almacén`
-                    : `Completo · ${paraArranque.length} productos registrados`,
-                  marca: faltanArranque.length,
+                  titulo: "Inventario",
+                  detalle: !inventarioActivo
+                    ? proximoInventario
+                      ? `Próximo: ${fechaLarga(proximoInventario)}`
+                      : "Se activa cuando administración lo programe"
+                    : revisadosInventario
+                      ? `Hoy revisaste ${revisadosInventario} de ${semanales.length} productos`
+                      : "Hoy toca: revisa lo que hay en tu almacén",
+                  marca: 0,
                 },
                 {
                   id: "productos" as const,
@@ -573,8 +596,21 @@ export function RegistroPersonal({
         {/* ------- Caja de hoy: lo que hay en físico frente al sistema ------- */}
         {seccion === "caja" && <CajaDelDia ventaSistema={totalHoy} registrada={cajaHoy} />}
 
-        {/* ------- Inventario de arranque: lo que hay en el almacén ------- */}
-        {seccion === "arranque" && <InventarioArranque productos={faltanArranque} total={paraArranque.length} categorias={categorias} />}
+        {/* ------- Inventario: lo que hay de verdad en el almacén ------- */}
+        {seccion === "inventario" &&
+          (inventarioActivo ? (
+            <InventarioFisico productos={semanales} revisadosHoy={revisadosHoy} categorias={categorias} hoy={hoy} />
+          ) : (
+            <div className="card mt-1 flex flex-col items-center px-6 py-10 text-center">
+              <PackageCheck className="mb-2 h-10 w-10 text-suave" />
+              <p className="font-medium">Hoy no hay inventario</p>
+              <p className="mt-1 text-sm text-suave">
+                {proximoInventario
+                  ? `Administración lo activó para el ${fechaLarga(proximoInventario)}. Ese día aparece aquí para revisar tu almacén.`
+                  : "Cuando administración lo active para un día, ese día aparece aquí para revisar tu almacén."}
+              </p>
+            </div>
+          ))}
 
         {/* ------- Lo contado hoy: ver y corregir ------- */}
         {seccion === "vendido" && (
