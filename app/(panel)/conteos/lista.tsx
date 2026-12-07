@@ -6,6 +6,7 @@ import { ChevronRight, ClipboardCheck } from "lucide-react";
 import { TablaPaginada } from "@/components/paginacion";
 import { Vacio } from "@/components/ui";
 import { horaLima, nombreConteo, numero, soles } from "@/lib/format";
+import { CeldaYape } from "./yape-dia";
 
 export type FilaConteo = {
   id: number;
@@ -21,7 +22,26 @@ export type FilaConteo = {
   ultimo: string;
   /** Caja del día que anotó el personal (null = no la registró) */
   caja: { fisico: number; sistema: number; motivo: string | null } | null;
+  /** Yape del día que anotó administración (null = todavía no) */
+  yape: number | null;
 };
+
+/** Total cobrado: efectivo + Yape (null si no hay ninguno) */
+const totalDe = (f: FilaConteo) => (!f.caja && f.yape == null ? null : (f.caja?.fisico ?? 0) + (f.yape ?? 0));
+
+/** Lo cobrado (efectivo + Yape) frente a la venta del sistema */
+function Diferencia({ f }: { f: FilaConteo }) {
+  const total = totalDe(f);
+  if (total == null) return <span className="text-xs text-suave">—</span>;
+  if (f.venta === 0) return <span className="text-xs text-suave">Sin conteo</span>;
+  const dif = Math.round((total - f.venta) * 100) / 100;
+  if (dif === 0) return <span className="chip chip-exito">Cuadra</span>;
+  return (
+    <span className="chip chip-atencion">
+      {dif > 0 ? "Sobran" : "Faltan"} {soles(Math.abs(dif))}
+    </span>
+  );
+}
 
 export function ListaConteos({
   tipo,
@@ -47,7 +67,7 @@ export function ListaConteos({
           <p className="text-xs text-suave">
             {visibles.filter((f) => f.id > 0).length} conteo{visibles.filter((f) => f.id > 0).length === 1 ? "" : "s"} · vendido{" "}
             {soles(visibles.reduce((a, f) => a + f.venta, 0))}
-            {visibles.some((f) => f.id <= 0) && ` · ${visibles.filter((f) => f.id <= 0).length} día(s) con caja sin conteo`}
+            {visibles.some((f) => f.id <= 0) && ` · ${visibles.filter((f) => f.id <= 0).length} día(s) sin conteo`}
           </p>
         </div>
       </div>
@@ -71,7 +91,10 @@ export function ListaConteos({
               <th className="text-right">Vendido</th>
               <th className="text-right">Venta</th>
               <th className="text-right">Sobrante</th>
-              <th>Caja</th>
+              <th className="text-right">Efectivo</th>
+              <th>Yape</th>
+              <th className="text-right">Total</th>
+              <th>Diferencia</th>
               <th>Registró</th>
               <th />
             </tr>
@@ -106,22 +129,26 @@ export function ListaConteos({
               <td className="text-right tabular-nums">{numero(f.unidades)} unid.</td>
               <td className="text-right font-medium tabular-nums">{soles(f.venta)}</td>
               <td className="text-right tabular-nums">{f.sobrante > 0 ? `${numero(f.sobrante)} unid.` : "—"}</td>
-              <td>
+              <td className="text-right">
                 {!f.caja ? (
                   <span className="text-xs text-suave">Sin registrar</span>
-                ) : f.id <= 0 || f.caja.sistema === 0 ? (
-                  <span className="text-sm">
-                    <b className="tabular-nums">{soles(f.caja.fisico)}</b> en efectivo
-                    {f.caja.motivo && <span className="block max-w-[220px] text-xs text-[#8a5a00]">{f.caja.motivo}</span>}
-                  </span>
-                ) : Math.round((f.caja.fisico - f.caja.sistema) * 100) === 0 ? (
-                  <span className="chip chip-exito">{soles(f.caja.fisico)} · cuadra</span>
                 ) : (
-                  <span className="chip chip-atencion" title={f.caja.motivo ?? ""}>
-                    {soles(f.caja.fisico)} · {f.caja.fisico > f.caja.sistema ? "+" : "−"}
-                    {soles(Math.abs(f.caja.fisico - f.caja.sistema))}
+                  <span className="text-sm">
+                    <b className="tabular-nums">{soles(f.caja.fisico)}</b>
+                    {f.caja.motivo && (
+                      <span className="ml-auto block max-w-[200px] text-xs text-[#8a5a00]" title={f.caja.motivo}>
+                        {f.caja.motivo}
+                      </span>
+                    )}
                   </span>
                 )}
+              </td>
+              <td>
+                <CeldaYape colegioId={f.colegioId} colegio={f.colegio} fecha={f.fecha} yape={f.yape} />
+              </td>
+              <td className="text-right font-semibold tabular-nums">{totalDe(f) == null ? <span className="text-xs font-normal text-suave">—</span> : soles(totalDe(f))}</td>
+              <td>
+                <Diferencia f={f} />
               </td>
               <td className="text-suave">
                 {f.registro || "—"}

@@ -10,6 +10,7 @@ import {
   obtenerVentas,
   todas,
   type Consulta,
+  obtenerCobrado,
 } from "./data";
 import { check, db } from "./supabase";
 import { hoyISO, mesActual, mesAnterior, mesSiguiente, rangoMes } from "./format";
@@ -199,7 +200,13 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
       ) as { estado: string; created_at: string; items: { producto_id: number | null }[] }[],
       obtenerCambiosPrecio({ desde, hasta, limite: 500 }),
     ]);
-  const [gastosMes, gastosPrev] = await Promise.all([obtenerOtrosGastos(desde, hasta), obtenerOtrosGastos(prev.desde, prev.hasta)]);
+  const [gastosMes, gastosPrev, cobrado, cobradoPrev] = await Promise.all([
+    obtenerOtrosGastos(desde, hasta),
+    obtenerOtrosGastos(prev.desde, prev.hasta),
+    // Lo cobrado de verdad (efectivo + Yape) de cada día: es el total de ventas del reporte
+    obtenerCobrado(desde, hasta, ventas),
+    obtenerCobrado(prev.desde, prev.hasta, ventasPrev),
+  ]);
   const otrosGastos = gastosMes.reduce((a, g) => a + g.costo, 0);
 
   const nombreColegio = new Map(colegios.map((c) => [c.id, c.nombre]));
@@ -207,16 +214,16 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
   const filaStock = new Map(stock.map((s) => [s.id, s]));
   const suma = <T>(a: T[], f: (x: T) => number) => a.reduce((s, x) => s + Number(f(x) || 0), 0);
 
-  // ----- Ventas -----
-  const total = suma(ventas, (v) => v.monto);
+  // ----- Ventas: lo cobrado (efectivo + Yape); el detalle por producto sale de los conteos -----
+  const total = suma(cobrado, (d) => d.real);
   const costo = suma(ventas, (v) => v.costo);
   const porDia = new Array(dias).fill(0);
   const porDiaColegio: Record<string, number[]> = {};
   for (const c of colegios) porDiaColegio[c.id] = new Array(dias).fill(0);
-  for (const v of ventas) {
-    const i = Number(v.fecha.slice(8, 10)) - 1;
-    porDia[i] += Number(v.monto);
-    if (porDiaColegio[v.colegio_id]) porDiaColegio[v.colegio_id][i] += Number(v.monto);
+  for (const d of cobrado) {
+    const i = Number(d.fecha.slice(8, 10)) - 1;
+    porDia[i] += d.real;
+    if (porDiaColegio[d.colegio_id]) porDiaColegio[d.colegio_id][i] += d.real;
   }
   const diasVenta = porDia.filter((x) => x > 0).length;
   const iMejor = porDia.reduce((m, x, i) => (x > porDia[m] ? i : m), 0);
@@ -248,9 +255,10 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
       return {
         id: c.id,
         nombre: c.nombre,
-        ventas: r2(suma(v, (x) => x.monto)),
+        ventas: r2(suma(cobrado.filter((d) => d.colegio_id === c.id), (d) => d.real)),
         ganancia: r2(
-          suma(v, (x) => x.ganancia) -
+          suma(cobrado.filter((d) => d.colegio_id === c.id), (d) => d.real) -
+            suma(v, (x) => x.costo) -
             suma(mermas.filter((m) => m.colegio_id === c.id), costoMerma) -
             suma(gastosMes.filter((g) => g.colegio_id === c.id), (g) => g.costo),
         ),
@@ -338,7 +346,7 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
   const hastaDia = mes === mesActual() ? Number(hoyISO().slice(8, 10)) : null;
   const delPeriodo = (fecha: string) => hastaDia == null || Number(fecha.slice(8, 10)) <= hastaDia;
   const ventasPrevP = ventasPrev.filter((v) => delPeriodo(v.fecha));
-  const totalPrev = suma(ventasPrevP, (v) => v.monto);
+  const totalPrev = suma(cobradoPrev.filter((d) => delPeriodo(d.fecha)), (d) => d.real);
 
   return {
     mes,
@@ -355,7 +363,7 @@ export async function calcularReporte(mes: string): Promise<DatosReporte> {
       mejorDia: total > 0 ? { fecha: `${mes}-${String(iMejor + 1).padStart(2, "0")}`, total: r2(porDia[iMejor]) } : null,
     },
     mesAnterior:
-      ventasPrev.length > 0
+      cobradoPrev.length > 0
         ? {
             mes: mesAnterior(mes),
             total: r2(totalPrev),

@@ -40,6 +40,13 @@ export default async function PaginaConteo({ params }: PageProps<"/conteos/[id]"
         ) as { total_ventas: number; monto_fisico: number | null; motivo: string | null; usuario_id: number | null; created_at: string }[])
       : [];
 
+  // Yape de ese día (lo anota administración)
+  const [yapeFila] =
+    c.tipo === "DIA"
+      ? (check(await db().from("yape_dia").select("monto").eq("colegio_id", c.colegio_id).eq("fecha", c.fecha)) as { monto: number }[])
+      : [];
+  const yape = yapeFila ? Number(yapeFila.monto) : null;
+
   const venta = items.reduce((a, i) => a + Number(i.monto), 0);
   const unidades = items.reduce((a, i) => a + i.vendido, 0);
   const sobrante = items.reduce((a, i) => a + i.sobrante, 0);
@@ -138,13 +145,15 @@ export default async function PaginaConteo({ params }: PageProps<"/conteos/[id]"
       {c.tipo === "DIA" &&
         (() => {
           const fisico = caja && caja.monto_fisico != null ? Number(caja.monto_fisico) : null;
-          const dif = fisico == null ? null : Math.round((fisico - ventaSistema) * 100) / 100;
+          // Lo cobrado: efectivo + Yape
+          const cobrado = fisico == null && yape == null ? null : (fisico ?? 0) + (yape ?? 0);
+          const dif = cobrado == null ? null : Math.round((cobrado - ventaSistema) * 100) / 100;
           return (
             <div className="card mt-4 overflow-hidden">
               <div className="border-b border-borde px-5 py-3">
                 <p className="font-medium">Caja del día</p>
               </div>
-              <div className="grid gap-3 px-5 py-4 sm:grid-cols-4">
+              <div className="grid gap-3 px-5 py-4 sm:grid-cols-3 lg:grid-cols-6">
                 <div>
                   <p className="text-xs text-suave">Según el sistema</p>
                   <p className="text-lg font-semibold tabular-nums">{soles(ventaSistema)}</p>
@@ -154,6 +163,14 @@ export default async function PaginaConteo({ params }: PageProps<"/conteos/[id]"
                   <p className={`text-lg font-semibold tabular-nums ${fisico == null ? "text-suave" : ""}`}>
                     {fisico == null ? "Sin registrar" : soles(fisico)}
                   </p>
+                </div>
+                <div>
+                  <p className="text-xs text-suave">Yape</p>
+                  <p className={`text-lg font-semibold tabular-nums ${yape == null ? "text-suave" : ""}`}>{yape == null ? "—" : soles(yape)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-suave">Total cobrado</p>
+                  <p className="text-lg font-semibold tabular-nums">{cobrado == null ? "—" : soles(cobrado)}</p>
                 </div>
                 <div>
                   <p className="text-xs text-suave">Diferencia</p>
@@ -176,7 +193,7 @@ export default async function PaginaConteo({ params }: PageProps<"/conteos/[id]"
                   </p>
                 </div>
                 {caja?.motivo && fisico != null && dif !== 0 && (
-                  <p className="rounded-xl bg-ambar-50 px-3 py-2 text-sm text-[#8a5a00] sm:col-span-4">
+                  <p className="rounded-xl bg-ambar-50 px-3 py-2 text-sm text-[#8a5a00] sm:col-span-3 lg:col-span-6">
                     <b>Motivo:</b> {caja.motivo}
                   </p>
                 )}

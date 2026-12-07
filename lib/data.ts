@@ -70,6 +70,48 @@ export async function obtenerVentas(desde: string, hasta: string, colegioId?: nu
   });
 }
 
+/** Un día de un colegio: lo vendido según los conteos y lo cobrado de verdad */
+export type CobroDia = {
+  colegio_id: number;
+  fecha: string;
+  /** Venta según los conteos */
+  sistema: number;
+  efectivo: number | null;
+  yape: number | null;
+  /** Lo real: efectivo + Yape; si ese día no se anotó ni caja ni Yape, la venta de los conteos */
+  real: number;
+};
+
+/**
+ * Lo cobrado cada día (efectivo de la caja + Yape que anota administración).
+ * Es lo que usan los totales de ventas; el detalle por producto sigue saliendo de los conteos.
+ * `ventas` son las de v_ventas_diarias del mismo rango (para no leerlas dos veces).
+ */
+export async function obtenerCobrado(desde: string, hasta: string, ventas: VentaDiaria[], colegioId?: number | null): Promise<CobroDia[]> {
+  let qCaja = db().from("cierres_dia").select("colegio_id, fecha, monto_fisico").gte("fecha", desde).lte("fecha", hasta).not("monto_fisico", "is", null);
+  let qYape = db().from("yape_dia").select("colegio_id, fecha, monto").gte("fecha", desde).lte("fecha", hasta);
+  if (colegioId) {
+    qCaja = qCaja.eq("colegio_id", colegioId);
+    qYape = qYape.eq("colegio_id", colegioId);
+  }
+  const [cajas, yapes] = await Promise.all([
+    qCaja.then(check) as Promise<{ colegio_id: number; fecha: string; monto_fisico: number }[]>,
+    qYape.then(check) as Promise<{ colegio_id: number; fecha: string; monto: number }[]>,
+  ]);
+  const dias = new Map<string, CobroDia>();
+  const dia = (colegio_id: number, fecha: string) => {
+    const k = `${colegio_id}|${fecha}`;
+    let d = dias.get(k);
+    if (!d) dias.set(k, (d = { colegio_id, fecha, sistema: 0, efectivo: null, yape: null, real: 0 }));
+    return d;
+  };
+  for (const v of ventas) if (!colegioId || v.colegio_id === colegioId) dia(v.colegio_id, v.fecha).sistema += Number(v.monto);
+  for (const c of cajas) dia(c.colegio_id, c.fecha).efectivo = Number(c.monto_fisico);
+  for (const y of yapes) dia(y.colegio_id, y.fecha).yape = Number(y.monto);
+  for (const d of dias.values()) d.real = d.efectivo == null && d.yape == null ? d.sistema : (d.efectivo ?? 0) + (d.yape ?? 0);
+  return [...dias.values()].sort((a, b) => a.fecha.localeCompare(b.fecha));
+}
+
 /** Suma del efecto en stock de los movimientos desde una fecha (para calcular el stock inicial del mes) */
 export async function obtenerEfectosDesde(desde: string, colegioId: number) {
   type Fila = { producto_id: number; efecto_stock: number; fecha: string };

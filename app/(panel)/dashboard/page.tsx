@@ -16,8 +16,7 @@ import {
   obtenerColegios,
   obtenerProductosMapa,
   obtenerStock,
-  obtenerVentas,
-} from "@/lib/data";
+  obtenerVentas, obtenerCobrado } from "@/lib/data";
 import {
   fechaCorta,
   fechaISOLima,
@@ -98,14 +97,25 @@ export default async function Dashboard() {
     db().from("producto_colegio").select("colegio_id, arranque_at").not("arranque_at", "is", null).then(check) as Promise<
       { colegio_id: number; arranque_at: string }[]
     >,
-    // Caja de hoy de cada colegio
-    db().from("cierres_dia").select("colegio_id, total_ventas, monto_fisico, motivo").eq("fecha", hoy).then(check) as Promise<
-      { colegio_id: number; total_ventas: number; monto_fisico: number | null; motivo: string | null }[]
-    >,
+    // Caja de hoy de cada colegio (y el Yape, si ya se anotó)
+    Promise.all([
+      db().from("cierres_dia").select("colegio_id, total_ventas, monto_fisico, motivo").eq("fecha", hoy).then(check),
+      db().from("yape_dia").select("colegio_id, monto").eq("fecha", hoy).then(check),
+    ]).then(([cajas, yapes]) =>
+      (cajas as { colegio_id: number; total_ventas: number; monto_fisico: number | null; motivo: string | null }[]).map((c) => ({
+        ...c,
+        yape: Number((yapes as { colegio_id: number; monto: number }[]).find((y) => y.colegio_id === c.colegio_id)?.monto ?? 0),
+      })),
+    ),
     // Ajustes de cantidad que hizo hoy el personal (no son venta)
     obtenerMovimientos({ desde: hoy, hasta: hoy, colegioId, limite: 500 }),
     // Lo que llegó a un colegio incompleto o dañado en los últimos 7 días
     obtenerEnvios({ estado: "OBSERVADO", desde: new Date(Date.parse(hoy) - 7 * 86400000).toISOString().slice(0, 10), hasta: hoy, colegioId }),
+  ]);
+  // Lo cobrado de verdad (efectivo + Yape) de cada día: es lo que muestran los totales de ventas
+  const [cobradoMes, cobradoPrev] = await Promise.all([
+    obtenerCobrado(rMes.desde, hoy, ventasMes, colegioId),
+    obtenerCobrado(rPrev.desde, rPrev.hasta, ventasPrev, colegioId),
   ]);
   const colegios = colegioId ? colegiosTodos.filter((c) => c.id === colegioId) : colegiosTodos;
   // Los acompañantes (salsas) no se venden ni llevan stock: fuera de indicadores, avance y "por reponer"
@@ -116,19 +126,22 @@ export default async function Dashboard() {
 
   // ---------------- Indicadores ----------------
   const ventasHoy = suma(
-    ventasMes.filter((v) => v.fecha === hoy),
-    (v) => v.monto,
+    cobradoMes.filter((d) => d.fecha === hoy),
+    (d) => d.real,
   );
-  const totalMes = suma(ventasMes, (v) => v.monto);
+  const totalMes = suma(cobradoMes, (d) => d.real);
+  // Días que todavía usan la venta de los conteos porque no se anotó caja ni Yape
+  const diasSinCobro = cobradoMes.filter((d) => d.efectivo == null && d.yape == null && d.sistema > 0).length;
   // Lo que sobró de los productos del día se pierde: se descuenta a costo
   const costoSobrante = suma(mermasMes, (m) => Number(m.cantidad) * Number(m.costo_unitario));
   const unidadesSobrante = suma(mermasMes, (m) => m.cantidad);
   // Y lo comprado fuera del catálogo (descartables, utensilios…) que anotó logística
   const otrosGastos = suma(gastosMes, (g) => g.costo);
-  const gananciaMes = suma(ventasMes, (v) => v.ganancia) - costoSobrante - otrosGastos;
+  // Ganancia: lo cobrado menos lo que costó lo vendido, el sobrante y otros gastos
+  const gananciaMes = totalMes - suma(ventasMes, (v) => v.costo) - costoSobrante - otrosGastos;
   const prevMismoPeriodo = suma(
-    ventasPrev.filter((v) => diaDe(v.fecha) <= diaHoy),
-    (v) => v.monto,
+    cobradoPrev.filter((d) => diaDe(d.fecha) <= diaHoy),
+    (d) => d.real,
   );
   const variacion = prevMismoPeriodo > 0 ? ((totalMes - prevMismoPeriodo) / prevMismoPeriodo) * 100 : null;
   const margen = totalMes > 0 ? (gananciaMes / totalMes) * 100 : null;
@@ -170,7 +183,7 @@ export default async function Dashboard() {
 
   // Ventas por día del mes actual (total)
   const porDia = Array.from({ length: rMes.dias }, () => 0);
-  for (const v of ventasMes) porDia[diaDe(v.fecha) - 1] += Number(v.monto);
+  for (const d of cobradoMes) porDia[diaDe(d.fecha) - 1] += d.real;
   const tendencia = porDia.slice(0, diaHoy);
 
   // ---------------- ¿Qué días vendemos más? (columnas por colegio) ----------------
@@ -196,9 +209,9 @@ export default async function Dashboard() {
     for (const s of series) fila[s.clave] = 0;
     return fila;
   });
-  for (const v of ventasMes) {
-    const k = colegioId ? `c${colegioId}` : claveSerie(v.colegio_id);
-    datosDiarios[diaDe(v.fecha) - 1][k] += Math.round(Number(v.monto) * 100) / 100;
+  for (const d of cobradoMes) {
+    const k = colegioId ? `c${colegioId}` : claveSerie(d.colegio_id);
+    datosDiarios[diaDe(d.fecha) - 1][k] += Math.round(d.real * 100) / 100;
   }
 
   // ---------------- ¿Vamos mejor que el mes pasado? (acumulado) ----------------
@@ -207,10 +220,10 @@ export default async function Dashboard() {
     return arr.map((v) => (s += v));
   };
   const prevPorDia = Array.from({ length: rPrev.dias }, () => 0);
-  for (const v of ventasPrev) prevPorDia[diaDe(v.fecha) - 1] += Number(v.monto);
+  for (const d of cobradoPrev) prevPorDia[diaDe(d.fecha) - 1] += d.real;
   const acumActual = acumular(porDia);
   const acumPrev = acumular(prevPorDia);
-  const hayMesPrevio = ventasPrev.length > 0;
+  const hayMesPrevio = cobradoPrev.length > 0;
   const datosAcumulado = Array.from({ length: Math.max(rMes.dias, rPrev.dias) }, (_, i) => ({
     dia: i + 1,
     actual: i < diaHoy && i < rMes.dias ? Math.round(acumActual[i] * 100) / 100 : null,
@@ -300,7 +313,7 @@ export default async function Dashboard() {
   // Caja de hoy que no cuadra
   for (const cj of cajasHoy) {
     if (cj.monto_fisico == null || (colegioId && cj.colegio_id !== colegioId)) continue;
-    const dif = Math.round((Number(cj.monto_fisico) - Number(cj.total_ventas)) * 100) / 100;
+    const dif = Math.round((Number(cj.monto_fisico) + cj.yape - Number(cj.total_ventas)) * 100) / 100;
     if (dif === 0) continue;
     tareas.push({
       texto: `Caja de ${corto(nombreColegio.get(cj.colegio_id) ?? "")}: ${dif > 0 ? "sobran" : "faltan"} ${soles(Math.abs(dif))}`,
@@ -370,10 +383,14 @@ export default async function Dashboard() {
             <p className="text-xl font-semibold">{soles(totalMes)}</p>
             <MiniTendencia valores={tendencia} color={ACENTO} />
           </div>
+          <p className="mt-1 text-xs text-suave">
+            Efectivo + Yape
+            {diasSinCobro > 0 && ` · ${diasSinCobro} día${diasSinCobro === 1 ? "" : "s"} sin caja: se toma lo contado`}
+          </p>
           {variacion === null ? (
             <p className="mt-2 flex items-center gap-1 text-xs text-suave">
               <Minus className="h-3.5 w-3.5" />
-              {ventasPrev.length
+              {cobradoPrev.length
                 ? `Sin ventas del 1 al ${diaHoy} de ${nombreMes(mesPrev)} para comparar`
                 : "Sin datos del mes pasado"}
             </p>
@@ -461,8 +478,8 @@ export default async function Dashboard() {
               const completo = avance.total > 0 && avance.contados === avance.total && recibir.cocina + recibir.logistica === 0;
               const ultimo = actividad.get(c.id);
               const monto = suma(
-                ventasMes.filter((v) => v.fecha === hoy && v.colegio_id === c.id),
-                (v) => v.monto,
+                cobradoMes.filter((d) => d.fecha === hoy && d.colegio_id === c.id),
+                (d) => d.real,
               );
               return (
                 <li key={c.id} className="flex items-center gap-3 px-5 py-3.5">

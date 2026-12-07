@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { BadgePercent, ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { requerirSesion } from "@/lib/auth";
-import { obtenerColegios, obtenerProductosMapa } from "@/lib/data";
+import { obtenerColegios, obtenerProductosMapa, obtenerCobrado, obtenerVentas } from "@/lib/data";
 import { check, db } from "@/lib/supabase";
 import { reporteMensual } from "@/lib/reportes";
 import { mesActual, mesAnterior, mesSiguiente, nombreMes, numero, rangoMes, soles } from "@/lib/format";
@@ -54,6 +54,8 @@ export default async function PaginaVentas({ searchParams }: PageProps<"/ventas"
     .filter((d) => d.unidades !== 0)
     .sort((a, b) => b.dejo - a.dejo);
   const total = filas.reduce((a, f) => a + f.monto, 0);
+  // Lo cobrado de verdad en el mes (efectivo + Yape; los días sin caja, lo contado)
+  const cobrado = (await obtenerCobrado(desde, hasta, await obtenerVentas(desde, hasta, colegio.id), colegio.id)).reduce((a, d) => a + d.real, 0);
   const ganancia = filas.reduce((a, f) => a + f.ganancia, 0);
   const unidades = filas.reduce((a, f) => a + f.vendido, 0);
   const url = (m: string, c = colegio.id) => `/ventas?mes=${m}&colegio=${c}`;
@@ -97,10 +99,10 @@ export default async function PaginaVentas({ searchParams }: PageProps<"/ventas"
 
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         {[
-          ["Total vendido", soles(total)],
-          verGanancia ? ["Ganancia", soles(ganancia)] : ["Días con venta", numero(montoPorDia.filter((m) => m > 0).length)],
+          ["Cobrado (efectivo + Yape)", soles(cobrado)],
+          ["Vendido según conteos", soles(total)],
+          verGanancia ? ["Ganancia según conteos", soles(ganancia)] : ["Días con venta", numero(montoPorDia.filter((m) => m > 0).length)],
           ["Unidades vendidas", numero(unidades)],
-          ["Productos", numero(filas.length)],
         ].map(([t, v]) => (
           <div key={t} className="card p-4">
             <p className="text-xs text-suave">{t}</p>

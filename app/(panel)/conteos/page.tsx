@@ -21,7 +21,7 @@ export default async function PaginaConteos({ searchParams }: PageProps<"/conteo
   const pedido = Number(sp.colegio);
   const colegio = colegios.find((c) => c.id === pedido) ?? colegios[0];
   if (!colegio) return null;
-  const [conteos, usuarios, cajas] = await Promise.all([
+  const [conteos, usuarios, cajas, yapes] = await Promise.all([
     // Cada conteo es de un día: tiene los del día y los demás que contaron ese día
     obtenerConteos({ tipo: "DIA", desde, hasta, colegioId: colegio.id }),
     obtenerUsuariosMapa(),
@@ -34,7 +34,16 @@ export default async function PaginaConteos({ searchParams }: PageProps<"/conteo
       .then(check) as Promise<
       { fecha: string; total_ventas: number; monto_fisico: number | null; motivo: string | null; usuario_id: number | null; created_at: string }[]
     >,
+    // Yape de cada día (lo anota administración)
+    db()
+      .from("yape_dia")
+      .select("fecha, monto, updated_at")
+      .eq("colegio_id", colegio.id)
+      .gte("fecha", desde)
+      .lte("fecha", hasta)
+      .then(check) as Promise<{ fecha: string; monto: number; updated_at: string }[]>,
   ]);
+  const yapeDe = new Map(yapes.map((y) => [y.fecha, Number(y.monto)]));
   const cajaDe = new Map(cajas.filter((c) => c.monto_fisico != null).map((c) => [c.fecha, c]));
 
   const pestana = (c: { id: number; nombre: string }) => (
@@ -85,6 +94,7 @@ export default async function PaginaConteos({ searchParams }: PageProps<"/conteo
               registro: c.usuario_id ? (usuarios.get(c.usuario_id)?.nombre ?? "") : "",
               ultimo,
               caja: caja ? { fisico: Number(caja.monto_fisico), sistema: Number(caja.total_ventas), motivo: caja.motivo } : null,
+              yape: yapeDe.get(c.fecha) ?? null,
             };
           }),
           // Días en que registró la caja pero no contó: también se ven (venta del sistema S/ 0)
@@ -103,6 +113,25 @@ export default async function PaginaConteos({ searchParams }: PageProps<"/conteo
               registro: cj.usuario_id ? (usuarios.get(cj.usuario_id)?.nombre ?? "") : "",
               ultimo: cj.created_at,
               caja: { fisico: Number(cj.monto_fisico), sistema: Number(cj.total_ventas), motivo: cj.motivo },
+              yape: yapeDe.get(cj.fecha) ?? null,
+            })),
+          // Días con solo Yape (sin conteo ni caja)
+          ...yapes
+            .filter((y) => !conteos.some((c) => c.fecha === y.fecha) && !cajaDe.has(y.fecha))
+            .map((y) => ({
+              id: -1,
+              fecha: y.fecha,
+              colegioId: colegio.id,
+              colegio: colegio.nombre,
+              contados: 0,
+              total: 0,
+              unidades: 0,
+              venta: 0,
+              sobrante: 0,
+              registro: "",
+              ultimo: y.updated_at,
+              caja: null,
+              yape: Number(y.monto),
             })),
         ].sort((a, b) => b.fecha.localeCompare(a.fecha))}
       />
